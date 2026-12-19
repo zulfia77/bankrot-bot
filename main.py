@@ -4,13 +4,15 @@ import smtplib
 from email.message import EmailMessage
 from maxapi import Bot, Dispatcher
 from maxapi.filters.command import CommandStart
-from maxapi.types import BotStarted, MessageCreated
+from maxapi.types import BotStarted, MessageCreated, InputMedia
 
 TOKEN = os.getenv("BOT_TOKEN")
 MAIL_USER = os.getenv("MAIL_USER")
 MAIL_PASS = os.getenv("MAIL_PASS")
 MAIL_TO = os.getenv("MAIL_TO", MAIL_USER)
 JURIST_CHAT_ID = os.getenv("JURIST_CHAT_ID")
+
+print("ENV:", bool(TOKEN), bool(MAIL_USER), bool(MAIL_PASS), bool(MAIL_TO), bool(JURIST_CHAT_ID))
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
@@ -54,19 +56,33 @@ def get_uid(event):
         return msg.recipient.chat_id
     return getattr(event, "chat_id", None)
 
-def send_mail(subject, body):
+def send_mail(subject, body, files=None):
     try:
         msg = EmailMessage()
         msg["From"] = MAIL_USER
         msg["To"] = MAIL_TO
         msg["Subject"] = subject
         msg.set_content(body)
+        if files:
+            for fname, fdata in files:
+                msg.add_attachment(fdata, maintype="application", subtype="octet-stream", filename=fname)
         with smtplib.SMTP_SSL("smtp.mail.ru", 465) as s:
             s.login(MAIL_USER, MAIL_PASS)
             s.send_message(msg)
         print("MAIL OK:", subject)
     except Exception as e:
         print("MAIL ERROR:", repr(e))
+
+async def download_attachments(attachments):
+    result = []
+    for att in attachments:
+        try:
+            data = await bot.download_bytes(att)
+            fname = getattr(att, "filename", None) or "file"
+            result.append((fname, data))
+        except Exception as e:
+            print("DOWNLOAD ERROR:", repr(e))
+    return result
 
 async def send_step(uid, idx):
     n, name, opt, multi, hint = STEPS[idx]
@@ -86,11 +102,17 @@ async def finish(uid):
     if not st:
         return
     summary = "Сводка по сбору:\n" + "\n".join(f"{k}: {v}" for k, v in st["status"].items())
-    send_mail("Банкротство: сбор завершён", summary)
+    files = st.get("files", [])
+    send_mail("Банкротство: сбор завершён", summary, files)
     await bot.send_message(chat_id=uid, text="Все документы собраны. Сообщите юристу, что всё сделали.")
     if JURIST_CHAT_ID:
         try:
             await bot.send_message(chat_id=JURIST_CHAT_ID, text=summary)
+            for fname, fdata in files:
+                await bot.send_message(
+                    chat_id=JURIST_CHAT_ID,
+                    attachments=[InputMedia(buffer=fdata, filename=fname)]
+                )
         except Exception as e:
             print("CHAT ERROR:", repr(e))
 
@@ -120,7 +142,6 @@ async def on_message(event: MessageCreated):
     text = (getattr(body, "text", None) or "").strip().lower()
     attachments = getattr(body, "attachments", None) or []
 
-    # Команда /id — всегда первая, чтобы работала в любом чате
     if text == "/id":
         await bot.send_message(chat_id=uid, text=f"chat_id: {uid}")
         return
@@ -176,12 +197,8 @@ async def on_message(event: MessageCreated):
 
     if attachments:
         st["collecting"] = True
-        files = []
-        for att in attachments:
-            url = getattr(att, "url", None) or getattr(att, "payload", {}).get("url")
-            files.append(url or "файл")
+        files = await download_attachments(attachments)
         st["files"].extend(files)
-        send_mail(f"Банкротство: {name}", f"Клиент: {uid}\n" + "\n".join(files))
 
         if multi:
             await bot.send_message(chat_id=uid, text="Принято. Пришлите остальные файлы. Когда всё — напишите «да».")
