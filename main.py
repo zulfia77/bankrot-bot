@@ -10,11 +10,11 @@ TOKEN = os.getenv("BOT_TOKEN")
 MAIL_USER = os.getenv("MAIL_USER")
 MAIL_PASS = os.getenv("MAIL_PASS")
 MAIL_TO = os.getenv("MAIL_TO", MAIL_USER)
+JURIST_CHAT_ID = os.getenv("JURIST_CHAT_ID")
 
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
-# (номер, название, необязательный?, многофайловый?, инструкция)
 STEPS = [
     (1, "Паспорт", False, True, "Фото всех заполненных страниц. Где: Госуслуги → Документы → Паспорт."),
     (2, "ИНН", False, False, "Госуслуги → Документы → ИНН."),
@@ -34,13 +34,16 @@ STEPS = [
     (16, "Транспорт", False, True, "Госуслуги → Авто. Права. Транспорт → Сокращённая выписка."),
     (17, "Недвижимость (ЕГРН)", False, True, "Госуслуги → Справки и выписки → Недвижимость → Онлайн-выписка."),
     (18, "Справка об отсутствии ИП", False, False, "egrul.nalog.ru → ИНН → PDF (не ранее 5 рабочих дней до подачи)."),
-    (19, "Список долгов", False, False, "Напишите одним сообщением обо всех долгах: банки и МФО — кому и сколько; ЖКХ — УК/ТСЖ, сумма, период; налоги, штрафы, расписки, алименты, поручительства, другие долги; когда образовались; почему (болезнь, потеря работы, снижение дохода и др.). Укажите всё, что вспомните. Если суммы неизвестны — примерные."),
+    (19, "Список долгов", False, False, "Напишите одним сообщением обо всех долгах: банки и МФО — кому и сколько; ЖКХ — УК/ТСЖ, сумма, период; налоги, штрафы, расписки, алименты, поручительства, другие долги; когда образовались; почему (болезнь, потеря работы, снижение дохода и др.). Прикрепите документ, если есть. Если суммы неизвестны — примерные."),
 ]
 
 user_state = {}
 
 def list_text():
-    lines = ["Документы на банкротство.\n"]
+    lines = [
+        "Документы на банкротство.\n",
+        "Правила: после загрузки напишите «да». Если не получается получить документ — напишите «не могу получить».\n",
+    ]
     for n, name, opt, multi, _ in STEPS:
         lines.append(f"{n}. {name}" + (" (если есть)" if opt else "") + (" — может быть несколько файлов" if multi else ""))
     return "\n".join(lines)
@@ -61,30 +64,41 @@ def send_mail(subject, body):
         with smtplib.SMTP_SSL("smtp.mail.ru", 465) as s:
             s.login(MAIL_USER, MAIL_PASS)
             s.send_message(msg)
+        print("MAIL OK:", subject)
     except Exception as e:
-        print("MAIL ERROR:", e)
+        print("MAIL ERROR:", repr(e))
 
 async def send_step(uid, idx):
     n, name, opt, multi, hint = STEPS[idx]
     if multi:
-        extra = "\n\nПришлите все файлы. Когда закончите — напишите «да»."
+        extra = "\n\nПришлите все файлы. Когда закончите — напишите «да». Если документа нет — «нет». Если не получается — «не могу получить»."
     else:
-        extra = "\n\nПришлите файл/фото."
+        extra = "\n\nПришлите файл/фото. Если документа нет — «нет». Если не получается — «не могу получить»."
     await bot.send_message(chat_id=uid, text=f"{n}/19. {name}\n\n{hint}{extra}")
 
 async def start_flow(uid):
-    user_state[uid] = {"idx": 0, "collecting": False, "status": {}}
+    user_state[uid] = {"idx": 0, "collecting": False, "status": {}, "files": []}
     await bot.send_message(chat_id=uid, text=list_text())
     await send_step(uid, 0)
+
+async def finish(uid):
+    st = user_state.pop(uid, None)
+    if not st:
+        return
+    summary = "Сводка по сбору:\n" + "\n".join(f"{k}: {v}" for k, v in st["status"].items())
+    send_mail("Банкротство: сбор завершён", summary)
+    await bot.send_message(chat_id=uid, text="Все документы собраны. Сообщите юристу, что всё сделали.")
+    if JURIST_CHAT_ID:
+        try:
+            await bot.send_message(chat_id=JURIST_CHAT_ID, text=summary)
+        except Exception as e:
+            print("CHAT ERROR:", repr(e))
 
 async def next_step(uid):
     st = user_state[uid]
     nxt = st["idx"] + 1
     if nxt >= len(STEPS):
-        summary = "Сводка по сбору:\n" + "\n".join(f"{k}: {v}" for k, v in st["status"].items())
-        send_mail("Банкротство: сбор завершён", summary)
-        user_state.pop(uid, None)
-        await bot.send_message(chat_id=uid, text="Все документы собраны. Сообщите юристу, что всё сделали.")
+        await finish(uid)
         return
     st["idx"] = nxt
     st["collecting"] = False
@@ -106,6 +120,11 @@ async def on_message(event: MessageCreated):
     text = (getattr(body, "text", None) or "").strip().lower()
     attachments = getattr(body, "attachments", None) or []
 
+    # Команда /id — всегда первая, чтобы работала в любом чате
+    if text == "/id":
+        await bot.send_message(chat_id=uid, text=f"chat_id: {uid}")
+        return
+
     if uid not in user_state:
         await start_flow(uid)
         return
@@ -114,14 +133,16 @@ async def on_message(event: MessageCreated):
     idx = st["idx"]
     n, name, opt, multi, hint = STEPS[idx]
 
-    # Шаг 19 — только текст
     if idx == 18:
         if text and not attachments:
             st["status"][name] = "получено"
             send_mail("Банкротство: список долгов", f"Клиент: {uid}\n\n{text}")
-            user_state.pop(uid, None)
-            await bot.send_message(chat_id=uid, text="Спасибо, сохранил.")
-            await bot.send_message(chat_id=uid, text="Все документы собраны. Сообщите юристу, что всё сделали.")
+            if JURIST_CHAT_ID:
+                try:
+                    await bot.send_message(chat_id=JURIST_CHAT_ID, text=f"Список долгов от {uid}:\n\n{text}")
+                except Exception as e:
+                    print("CHAT ERROR:", repr(e))
+            await finish(uid)
         elif attachments:
             await bot.send_message(chat_id=uid, text="Нужен текст, не файл.")
         else:
@@ -158,7 +179,8 @@ async def on_message(event: MessageCreated):
         files = []
         for att in attachments:
             url = getattr(att, "url", None) or getattr(att, "payload", {}).get("url")
-            files.append(f"Вложение: {url or 'файл'}")
+            files.append(url or "файл")
+        st["files"].extend(files)
         send_mail(f"Банкротство: {name}", f"Клиент: {uid}\n" + "\n".join(files))
 
         if multi:
