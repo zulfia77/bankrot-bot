@@ -44,7 +44,7 @@ user_state = {}
 def list_text():
     lines = [
         "Документы на банкротство.\n",
-        "Правила: после загрузки напишите «да». Если не получается получить документ — напишите «не могу получить».\n",
+        "Правила: пришлите все файлы по документу, затем напишите «да». Если не получается получить — напишите «не могу получить».\n",
     ]
     for n, name, opt, multi, _ in STEPS:
         lines.append(f"{n}. {name}" + (" (если есть)" if opt else "") + (" — может быть несколько файлов" if multi else ""))
@@ -87,7 +87,7 @@ async def download_attachments(attachments):
 async def send_step(uid, idx):
     n, name, opt, multi, hint = STEPS[idx]
     if multi:
-        extra = "\n\nПришлите все файлы. Когда закончите — напишите «да». Если документа нет — «нет». Если не получается — «не могу получить»."
+        extra = "\n\nПришлите все файлы. Когда закончите — напишите «да»."
     else:
         extra = "\n\nПришлите файл/фото. Если документа нет — «нет». Если не получается — «не могу получить»."
     await bot.send_message(chat_id=uid, text=f"{n}/19. {name}\n\n{hint}{extra}")
@@ -113,6 +113,7 @@ async def finish(uid):
                     chat_id=JURIST_CHAT_ID,
                     attachments=[InputMedia(buffer=fdata, filename=fname)]
                 )
+            print("CHAT OK")
         except Exception as e:
             print("CHAT ERROR:", repr(e))
 
@@ -201,7 +202,8 @@ async def on_message(event: MessageCreated):
         st["files"].extend(files)
 
         if multi:
-            await bot.send_message(chat_id=uid, text="Принято. Пришлите остальные файлы. Когда всё — напишите «да».")
+            # Не отвечаем после каждого файла — ждём «да»
+            pass
         else:
             st["status"][name] = "получено"
             await bot.send_message(chat_id=uid, text="Принято!")
