@@ -51,6 +51,14 @@ def get_uid(event):
         return msg.recipient.chat_id
     return getattr(event, "chat_id", None)
 
+def get_attachments(event):
+    body = getattr(event.message, "body", None)
+    res = []
+    for src in (getattr(body, "attachments", None), getattr(event.message, "attachments", None), getattr(event.message, "files", None), getattr(event.message, "images", None)):
+        if src:
+            res.extend(src)
+    return res
+
 def send_mail(subject, body, files):
     try:
         msg = EmailMessage()
@@ -71,9 +79,14 @@ async def download_files(attachments):
     res = []
     for att in attachments:
         try:
-            data = await bot.download_bytes(att)
-            fname = getattr(att, "filename", None) or "file"
-            res.append((fname, data))
+            data = None
+            if hasattr(bot, "download_bytes"):
+                data = await bot.download_bytes(att)
+            elif hasattr(att, "download"):
+                data = await att.download()
+            if data:
+                fname = getattr(att, "filename", None) or "file"
+                res.append((fname, data))
         except Exception as e:
             print("DOWNLOAD ERROR:", repr(e))
     return res
@@ -123,7 +136,7 @@ async def on_message(event: MessageCreated):
     uid = get_uid(event)
     body = getattr(event.message, "body", None)
     text = (getattr(body, "text", None) or "").strip().lower()
-    attachments = getattr(body, "attachments", None) or []
+    attachments = get_attachments(event)
 
     if text == "/id":
         await bot.send_message(chat_id=uid, text=f"chat_id: {uid}")
