@@ -1,6 +1,6 @@
 import os
 import asyncio
-from maxapi import Bot, Dispatcher, F
+from maxapi import Bot, Dispatcher
 from maxapi.filters.command import CommandStart
 from maxapi.types import BotStarted, MessageCreated
 
@@ -39,67 +39,80 @@ def list_text():
         lines.append(f"{n}. {name}" + (" (если есть)" if opt else ""))
     return "\n".join(lines)
 
+def get_uid(event):
+    msg = getattr(event, "message", None)
+    if msg and getattr(msg, "recipient", None):
+        return msg.recipient.chat_id
+    return getattr(event, "chat_id", None)
+
 async def send_step(uid, idx):
     n, name, opt, hint = STEPS[idx]
     await bot.send_message(chat_id=uid, text=f"{n}/20. {name}\n\n{hint}")
 
-@dp.bot_started()
-async def on_bot_started(event: BotStarted):
-    uid = event.chat_id
+async def start_flow(uid):
     user_state[uid] = 0
     await bot.send_message(chat_id=uid, text=list_text())
     await send_step(uid, 0)
 
+@dp.bot_started()
+async def on_bot_started(event: BotStarted):
+    await start_flow(event.chat_id)
+
 @dp.message_created(CommandStart())
 async def on_cmd_start(event: MessageCreated):
-    uid = event.chat_id
-    user_state[uid] = 0
-    await event.message.answer(list_text())
-    await send_step(uid, 0)
+    uid = get_uid(event)
+    await start_flow(uid)
 
 @dp.message_created()
 async def on_message(event: MessageCreated):
-    uid = event.chat_id
-    text = (event.message.body.text or "").lower()
+    uid = get_uid(event)
+    body = getattr(event.message, "body", None)
+    text = (getattr(body, "text", None) or "").lower()
+    attachments = getattr(body, "attachments", None) or []
+
     if uid not in user_state:
-        user_state[uid] = 0
-        await event.message.answer(list_text())
-        await send_step(uid, 0)
+        await start_flow(uid)
         return
+
     idx = user_state[uid]
     n, name, opt, hint = STEPS[idx]
+
     if idx == 19:
-        if event.message.body.text:
-            await event.message.answer("Спасибо, сохранил.")
+        if text:
+            await bot.send_message(chat_id=uid, text="Спасибо, сохранил.")
             user_state.pop(uid, None)
-            await event.message.answer("Сбор завершён. Спасибо! Юрист свяжется с вами.")
+            await bot.send_message(chat_id=uid, text="Сбор завершён. Спасибо! Юрист свяжется с вами.")
         else:
-            await event.message.answer("Нужен текст, не файл.")
+            await bot.send_message(chat_id=uid, text="Нужен текст, не файл.")
         return
-    if event.message.body.attachments:
-        await event.message.answer("Принято!")
+
+    if attachments:
+        await bot.send_message(chat_id=uid, text="Принято!")
         nxt = idx + 1
         if nxt >= len(STEPS):
             user_state.pop(uid, None)
-            await event.message.answer("Сбор завершён. Спасибо! Юрист свяжется с вами.")
+            await bot.send_message(chat_id=uid, text="Сбор завершён. Спасибо! Юрист свяжется с вами.")
         else:
             user_state[uid] = nxt
             await send_step(uid, nxt)
         return
-    if text in ("нет", "нету") and opt:
-        await event.message.answer("Ок.")
+
+    if text in ("нет", "нету", "отсутствует") and opt:
+        await bot.send_message(chat_id=uid, text="Ок.")
         nxt = idx + 1
-        user_state[uid] = nxt
         if nxt >= len(STEPS):
             user_state.pop(uid, None)
-            await event.message.answer("Сбор завершён. Спасибо! Юрист свяжется с вами.")
+            await bot.send_message(chat_id=uid, text="Сбор завершён. Спасибо! Юрист свяжется с вами.")
         else:
+            user_state[uid] = nxt
             await send_step(uid, nxt)
         return
-    if "не могу" in text or "где" in text:
-        await event.message.answer(hint)
+
+    if "не могу" in text or "где" in text or "получить" in text:
+        await bot.send_message(chat_id=uid, text=hint)
         return
-    await event.message.answer(f"Жду: {name}")
+
+    await bot.send_message(chat_id=uid, text=f"Жду: {name}")
 
 async def main():
     await dp.start_polling(bot)
