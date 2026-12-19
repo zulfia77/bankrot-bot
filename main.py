@@ -54,7 +54,12 @@ def get_uid(event):
 def get_attachments(event):
     body = getattr(event.message, "body", None)
     res = []
-    for src in (getattr(body, "attachments", None), getattr(event.message, "attachments", None), getattr(event.message, "files", None), getattr(event.message, "images", None)):
+    for src in (
+        getattr(body, "attachments", None),
+        getattr(event.message, "attachments", None),
+        getattr(event.message, "files", None),
+        getattr(event.message, "images", None),
+    ):
         if src:
             res.extend(src)
     return res
@@ -87,6 +92,8 @@ async def download_files(attachments):
             if data:
                 fname = getattr(att, "filename", None) or "file"
                 res.append((fname, data))
+            else:
+                print("DOWNLOAD EMPTY:", att)
         except Exception as e:
             print("DOWNLOAD ERROR:", repr(e))
     return res
