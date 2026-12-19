@@ -14,6 +14,7 @@ MAIL_TO = os.getenv("MAIL_TO", MAIL_USER)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
+# (номер, название, необязательный?, многофайловый?, инструкция)
 STEPS = [
     (1, "Паспорт", False, True, "Фото всех заполненных страниц. Где: Госуслуги → Документы → Паспорт."),
     (2, "ИНН", False, False, "Госуслуги → Документы → ИНН."),
@@ -50,22 +51,13 @@ def get_uid(event):
         return msg.recipient.chat_id
     return getattr(event, "chat_id", None)
 
-def send_mail(subject, body, attachments=None):
+def send_mail(subject, body):
     try:
         msg = EmailMessage()
         msg["From"] = MAIL_USER
         msg["To"] = MAIL_TO
         msg["Subject"] = subject
         msg.set_content(body)
-        if attachments:
-            for name, data, subtype in attachments:
-                maintype = "application"
-                if subtype.startswith("image/"):
-                    maintype = "image"
-                    subtype = subtype.split("/")[-1]
-                else:
-                    subtype = "octet-stream"
-                msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
         with smtplib.SMTP_SSL("smtp.mail.ru", 465) as s:
             s.login(MAIL_USER, MAIL_PASS)
             s.send_message(msg)
@@ -74,7 +66,10 @@ def send_mail(subject, body, attachments=None):
 
 async def send_step(uid, idx):
     n, name, opt, multi, hint = STEPS[idx]
-    extra = "\n\nПришлите файлы. Когда закончите — напишите «да»." if multi else "\n\nПришлите файл/фото."
+    if multi:
+        extra = "\n\nПришлите все файлы. Когда закончите — напишите «да»."
+    else:
+        extra = "\n\nПришлите файл/фото."
     await bot.send_message(chat_id=uid, text=f"{n}/19. {name}\n\n{hint}{extra}")
 
 async def start_flow(uid):
@@ -89,7 +84,7 @@ async def next_step(uid):
         summary = "Сводка по сбору:\n" + "\n".join(f"{k}: {v}" for k, v in st["status"].items())
         send_mail("Банкротство: сбор завершён", summary)
         user_state.pop(uid, None)
-        await bot.send_message(chat_id=uid, text="Сбор завершён. Спасибо! Юрист свяжется с вами.")
+        await bot.send_message(chat_id=uid, text="Все документы собраны. Сообщите юристу, что всё сделали.")
         return
     st["idx"] = nxt
     st["collecting"] = False
@@ -126,7 +121,7 @@ async def on_message(event: MessageCreated):
             send_mail("Банкротство: список долгов", f"Клиент: {uid}\n\n{text}")
             user_state.pop(uid, None)
             await bot.send_message(chat_id=uid, text="Спасибо, сохранил.")
-            await bot.send_message(chat_id=uid, text="Сбор завершён. Спасибо! Юрист свяжется с вами.")
+            await bot.send_message(chat_id=uid, text="Все документы собраны. Сообщите юристу, что всё сделали.")
         elif attachments:
             await bot.send_message(chat_id=uid, text="Нужен текст, не файл.")
         else:
@@ -165,8 +160,9 @@ async def on_message(event: MessageCreated):
             url = getattr(att, "url", None) or getattr(att, "payload", {}).get("url")
             files.append(f"Вложение: {url or 'файл'}")
         send_mail(f"Банкротство: {name}", f"Клиент: {uid}\n" + "\n".join(files))
+
         if multi:
-            await bot.send_message(chat_id=uid, text="Файл принят. Пришлите ещё или напишите «да», если всё загрузили.")
+            await bot.send_message(chat_id=uid, text="Принято. Пришлите остальные файлы. Когда всё — напишите «да».")
         else:
             st["status"][name] = "получено"
             await bot.send_message(chat_id=uid, text="Принято!")
