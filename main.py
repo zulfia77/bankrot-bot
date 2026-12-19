@@ -1,10 +1,12 @@
 import os
 import asyncio
-from pymaxbot import Bot, Dispatcher, types
+from maxapi import Bot, Dispatcher, F
+from maxapi.filters.command import CommandStart
+from maxapi.types import BotStarted, MessageCreated
 
 TOKEN = os.getenv("BOT_TOKEN")
 bot = Bot(token=TOKEN)
-dp = Dispatcher(bot)
+dp = Dispatcher()
 
 STEPS = [
     (1, "Паспорт", False, "Фото всех заполненных страниц + файл с Госуслуг. Где: Госуслуги → Документы → Паспорт."),
@@ -31,56 +33,83 @@ STEPS = [
 
 user_state = {}
 
-@dp.message()
-async def handler(msg: types.Message):
-    uid = msg.from_.id
-    text = (msg.text or "").lower()
+def list_text():
+    lines = ["Документы на банкротство.\n"]
+    for n, name, opt, _ in STEPS:
+        lines.append(f"{n}. {name}" + (" (если есть)" if opt else ""))
+    return "\n".join(lines)
+
+async def send_step(uid, idx):
+    n, name, opt, hint = STEPS[idx]
+    await bot.send_message(chat_id=uid, text=f"{n}/20. {name}\n\n{hint}")
+
+@dp.bot_started()
+async def on_bot_started(event: BotStarted):
+    uid = event.chat_id
+    user_state[uid] = 0
+    await bot.send_message(chat_id=uid, text=list_text())
+    await send_step(uid, 0)
+
+@dp.message_created(CommandStart())
+async def on_cmd_start(event: MessageCreated):
+    uid = event.chat_id
+    user_state[uid] = 0
+    await event.message.answer(list_text())
+    await send_step(uid, 0)
+
+@dp.message_created()
+async def on_message(event: MessageCreated):
+    uid = event.chat_id
+    text = (event.message.body.text or "").lower()
     if uid not in user_state:
         user_state[uid] = 0
-        lst = "Документы на банкротство.\n\n" + "\n".join([f"{n}. {name}" + (" (если есть)" if opt else "") for n, name, opt, _ in STEPS])
-        await msg.answer(lst)
+        await event.message.answer(list_text())
         await send_step(uid, 0)
         return
     idx = user_state[uid]
     n, name, opt, hint = STEPS[idx]
     if idx == 19:
-        if msg.text:
-            await msg.answer("Спасибо, сохранил.")
-            await finish(uid)
+        if event.message.body.text:
+            await event.message.answer("Спасибо, сохранил.")
+            user_state.pop(uid, None)
+            await event.message.answer("Сбор завершён. Спасибо! Юрист свяжется с вами.")
         else:
-            await msg.answer("Нужен текст, не файл.")
+            await event.message.answer("Нужен текст, не файл.")
         return
-    if msg.attachments:
-        await msg.answer("Принято!")
-        await next_step(uid)
+    if event.message.body.attachments:
+        await event.message.answer("Принято!")
+        nxt = idx + 1
+        if nxt >= len(STEPS):
+            user_state.pop(uid, None)
+
+nalog.gov.ru
+Федеральная налоговая служба
+Федеральная налоговая служба
+21:21
+
+
+await event.message.answer("Сбор завершён. Спасибо! Юрист свяжется с вами.")
+        else:
+            user_state[uid] = nxt
+            await send_step(uid, nxt)
         return
     if text in ("нет", "нету") and opt:
-        await msg.answer("Ок.")
-        await next_step(uid)
+        await event.message.answer("Ок.")
+        nxt = idx + 1
+        user_state[uid] = nxt
+        if nxt >= len(STEPS):
+            user_state.pop(uid, None)
+            await event.message.answer("Сбор завершён. Спасибо! Юрист свяжется с вами.")
+        else:
+            await send_step(uid, nxt)
         return
     if "не могу" in text or "где" in text:
-        await msg.answer(hint)
+        await event.message.answer(hint)
         return
-    await msg.answer(f"Жду: {name}")
-
-async def send_step(uid, idx):
-    n, name, opt, hint = STEPS[idx]
-    await bot.send_message(uid, f"{n}/20. {name}\n\n{hint}")
-
-async def next_step(uid):
-    idx = user_state.get(uid, 0) + 1
-    if idx >= len(STEPS):
-        await finish(uid)
-        return
-    user_state[uid] = idx
-    await send_step(uid, idx)
-
-async def finish(uid):
-    await bot.send_message(uid, "Сбор завершён. Спасибо! Юрист свяжется с вами.")
-    user_state.pop(uid, None)
+    await event.message.answer(f"Жду: {name}")
 
 async def main():
-    await dp.start_polling()
+    await dp.start_polling(bot)
 
 if __name__ == "__main__":
     asyncio.run(main())
